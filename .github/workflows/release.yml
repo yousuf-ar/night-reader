@@ -1,0 +1,93 @@
+name: Release
+
+# Builds the release APK and publishes it as a GitHub Release.
+# Triggers:
+#   - pushing a tag like v0.1.0
+#   - manual run from the Actions tab (uses the tag input, default v0.1.0)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to publish (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build & publish release APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Build release APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Rename APK
+        id: apk
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$GITHUB_REF_NAME" = "main" ]; then
+            VERSION="${{ github.event.inputs.release_tag || 'v0.1.0' }}"
+            VERSION="${VERSION#v}"
+          fi
+          OUT="NightReader-${VERSION}-release.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$OUT"
+          echo "file=$OUT" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-apk
+          path: ${{ steps.apk.outputs.file }}
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'push' && github.ref_name || github.event.inputs.release_tag }}
+          name: Night Reader ${{ steps.apk.outputs.version }}
+          body: |
+            Night Reader ${{ steps.apk.outputs.version }}
+
+            ## Install
+            1. Download `NightReader-${{ steps.apk.outputs.version }}-release.apk` below.
+            2. Allow installing from unknown sources when prompted.
+            3. Import a TXT/EPUB/HTML/FB2/Markdown book and start reading.
+
+            Built automatically by GitHub Actions from source
+            (commit ${{ github.sha }}). The APK is signed with the project CI
+            keystore. Changelog: see CHANGELOG.md in the repository.
+          draft: false
+          prerelease: ${{ contains(steps.apk.outputs.version, '-') }}
+          files: ${{ steps.apk.outputs.file }}
+          fail_on_unmatched_files: true
